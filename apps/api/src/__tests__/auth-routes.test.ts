@@ -224,5 +224,55 @@ describe('Auth & Onboarding Endpoints (Part 2 API Integration)', () => {
       .set('Accept', 'application/json');
     expect(secondRes.status).toBe(400);
   });
+
+  it('should seamlessly log in an existing registered user on repeat Google authentication', async () => {
+    const timestamp = Date.now();
+    const existingEmail = `repeat_user_${timestamp}@example.com`;
+    const existingSub = `google_sub_repeat_${timestamp}`;
+
+    mockProvider.mockUser = {
+      sub: existingSub,
+      email: existingEmail,
+      email_verified: true,
+      name: 'Repeat User',
+      picture: 'https://example.com/avatar.jpg',
+    };
+
+    // 1. Initial Google registration
+    const startRes1 = await request(app)
+      .get('/api/v1/auth/google/start')
+      .set('Accept', 'application/json');
+    const callbackRes1 = await request(app)
+      .get('/api/v1/auth/google/callback')
+      .query({ code: 'mock_code', state: startRes1.body.data.state })
+      .set('Accept', 'application/json');
+    expect(callbackRes1.status).toBe(200);
+    expect(callbackRes1.body.data.isNewUser).toBe(true);
+    expect(callbackRes1.body.data.user.status).toBe('PENDING_PIN');
+
+    // 2. Set up PIN to make user ACTIVE
+    const accessToken1 = callbackRes1.body.data.accessToken;
+    const pinRes = await request(app)
+      .post('/api/v1/security/pin/setup')
+      .set('Authorization', `Bearer ${accessToken1}`)
+      .set('Idempotency-Key', randomUUID())
+      .send({ pin: '839201', confirmPin: '839201' });
+    expect(pinRes.status).toBe(201);
+
+    // 3. User logs in AGAIN via Google
+    const startRes2 = await request(app)
+      .get('/api/v1/auth/google/start')
+      .set('Accept', 'application/json');
+    const callbackRes2 = await request(app)
+      .get('/api/v1/auth/google/callback')
+      .query({ code: 'mock_code', state: startRes2.body.data.state })
+      .set('Accept', 'application/json');
+
+    expect(callbackRes2.status).toBe(200);
+    expect(callbackRes2.body.data.isNewUser).toBe(false);
+    expect(callbackRes2.body.data.user.status).toBe('ACTIVE');
+    expect(callbackRes2.body.data.sessionType).toBe('APPLICATION');
+    expect(callbackRes2.body.data.redirectTo).toBe('/dashboard');
+  });
 });
 

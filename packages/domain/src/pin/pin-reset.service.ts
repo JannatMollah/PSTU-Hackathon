@@ -33,7 +33,7 @@ function hashResetToken(token: string): string {
 
 /**
  * Initiates a PIN reset flow. Generates a 256-bit single-use reset token,
- * persists its SHA-256 hash in `auth_flow_contexts`, and dispatches notification.
+ * persists its SHA-256 hash in `pin_reset_tokens`, and dispatches notification.
  */
 export async function startPinReset(
   input: StartPinResetInput,
@@ -50,7 +50,7 @@ export async function startPinReset(
       : null;
 
   if (!user || user.status !== 'ACTIVE') {
-    // Constant-time dummy delay response to avoid email enumeration
+    // Constant-time response to avoid email enumeration
     return { status: 'SENT' };
   }
 
@@ -58,13 +58,12 @@ export async function startPinReset(
   const rawToken = randomBytes(32).toString('hex');
   const tokenHash = hashResetToken(rawToken);
 
-  // 3. Store flow context
-  await prisma.authFlowContext.create({
+  // 3. Store reset token record
+  await prisma.pinResetToken.create({
     data: {
-      purpose: 'PIN_RESET',
-      state: tokenHash,
       userId: user.id,
-      email: user.normalizedEmail,
+      tokenHash,
+      googleReauthenticatedAt: now,
       expiresAt,
     },
   });
@@ -99,35 +98,35 @@ export async function completePinReset(
   const now = new Date();
   const tokenHash = hashResetToken(input.resetToken.trim());
 
-  // 1. Find the flow context by token hash
-  const flowContext = await prisma.authFlowContext.findUnique({
-    where: { state: tokenHash },
+  // 1. Find the token record by hash
+  const resetTokenRow = await prisma.pinResetToken.findUnique({
+    where: { tokenHash },
     include: { user: true },
   });
 
-  if (!flowContext || flowContext.purpose !== 'PIN_RESET') {
+  if (!resetTokenRow) {
     throw new AppError('Invalid or expired reset token.', 400, {
       code: 'INVALID_TOKEN',
     });
   }
 
-  if (flowContext.consumedAt !== null) {
+  if (resetTokenRow.usedAt !== null) {
     throw new AppError('This reset token has already been used.', 409, {
       code: 'TOKEN_ALREADY_USED',
     });
   }
 
-  if (flowContext.expiresAt <= now) {
+  if (resetTokenRow.expiresAt <= now) {
     throw new AppError('Reset token has expired.', 400, {
       code: 'TOKEN_EXPIRED',
     });
   }
 
-  if (!flowContext.user || flowContext.user.status !== 'ACTIVE') {
+  if (!resetTokenRow.user || resetTokenRow.user.status !== 'ACTIVE') {
     throw Errors.unauthenticated('Account is not active.');
   }
 
-  const user = flowContext.user;
+  const user = resetTokenRow.user;
 
   // 2. Validate new PIN policy
   const policyResult = validatePinPolicy(input.newPin);
@@ -141,10 +140,10 @@ export async function completePinReset(
 
   // 4. Atomically consume token, update PIN, revoke ALL sessions
   await withTx(async (tx) => {
-    // Mark token as consumed
-    await tx.authFlowContext.update({
-      where: { id: flowContext.id },
-      data: { consumedAt: now },
+    // Mark token as used
+    await tx.pinResetToken.update({
+      where: { id: resetTokenRow.id },
+      data: { usedAt: now },
     });
 
     // Update user PIN and reset lockouts

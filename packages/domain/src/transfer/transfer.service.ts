@@ -53,10 +53,17 @@ export async function executeTransfer(input: TransferInput): Promise<TransferRes
   const normalizedRecipientEmail = input.recipientEmail.trim().toLowerCase();
 
   return withTx(async (tx) => {
-    // 1. Resolve recipient by normalized email before locking
-    const recipientUser = await tx.user.findUnique({
-      where: { normalizedEmail: normalizedRecipientEmail },
-    });
+    // 1. Resolve sender and recipient before locking
+    const [senderUser, recipientUser] = await Promise.all([
+      tx.user.findUnique({ where: { id: input.senderUserId } }),
+      tx.user.findUnique({ where: { normalizedEmail: normalizedRecipientEmail } }),
+    ]);
+
+    if (!senderUser) {
+      throw new AppError('Sender account not found.', 404, {
+        code: 'NOT_FOUND',
+      });
+    }
 
     if (!recipientUser) {
       throw new AppError('Recipient with this email was not found.', 404, {

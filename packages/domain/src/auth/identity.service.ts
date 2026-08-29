@@ -77,10 +77,53 @@ export async function resolveOrCreateGoogleIdentity(
   });
 
   if (userByEmail) {
-    // Email conflict: user exists but Google identity is not linked
-    throw Errors.conflict(
-      'An account with this email address already exists. Explicit account linking is required.',
-    );
+    if (userByEmail.status === 'SUSPENDED') {
+      throw Errors.forbidden('Your account has been suspended.');
+    }
+    if (userByEmail.status === 'CLOSED') {
+      throw Errors.forbidden('Your account has been closed.');
+    }
+
+    // Clean up any stale mapping for this providerSubject on other records
+    await tx.authIdentity.deleteMany({
+      where: {
+        provider,
+        providerSubject: claims.sub,
+        userId: { not: userByEmail.id },
+      },
+    });
+
+    // Upsert the Google identity for this existing user
+    await tx.authIdentity.upsert({
+      where: {
+        userId_provider: {
+          userId: userByEmail.id,
+          provider,
+        },
+      },
+      update: {
+        providerSubject: claims.sub,
+        providerEmail: claims.email.trim(),
+        lastUsedAt: now,
+      },
+      create: {
+        userId: userByEmail.id,
+        provider,
+        providerSubject: claims.sub,
+        providerEmail: claims.email.trim(),
+        lastUsedAt: now,
+      },
+    });
+
+    const updatedUser = await tx.user.update({
+      where: { id: userByEmail.id },
+      data: {
+        lastLoginAt: now,
+        avatarUrl: claims.picture ?? userByEmail.avatarUrl,
+      },
+    });
+
+    return { user: updatedUser, isNewUser: false };
   }
 
   // 3. Create new user with PENDING_PIN status

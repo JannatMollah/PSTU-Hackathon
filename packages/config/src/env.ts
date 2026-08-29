@@ -9,9 +9,29 @@
  * remain exported for cases that need raw access (e.g. server bootstrap).
  */
 
+import { existsSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+
+/** Walk up from CWD to find the monorepo root .env file. */
+function findEnvFile(): string | undefined {
+  let dir = process.cwd();
+  const root = dirname(dir); // filesystem root guard
+  while (dir !== root) {
+    const candidate = resolve(dir, '.env');
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
 try {
   if (typeof process.loadEnvFile === 'function') {
-    process.loadEnvFile();
+    const envPath = findEnvFile();
+    if (envPath) {
+      process.loadEnvFile(envPath);
+    }
   }
 } catch {
   // .env may not exist in CI or already loaded

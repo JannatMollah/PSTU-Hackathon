@@ -105,8 +105,9 @@ class SseHub {
         res.write(`event: ${payload.event}\n`);
       }
       res.write(`data: ${JSON.stringify(payload.data)}\n\n`);
-      if (typeof (res as any).flush === 'function') {
-        (res as any).flush();
+      const flushableRes = res as unknown as { flush?: () => void };
+      if (typeof flushableRes.flush === 'function') {
+        flushableRes.flush();
       }
     } catch {
       // Stream error handled by socket close

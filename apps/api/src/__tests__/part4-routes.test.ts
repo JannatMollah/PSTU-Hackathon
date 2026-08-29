@@ -2,8 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../app.js';
-import { setOidcProvider } from '@repo/auth';
-import { MockOidcProvider } from './mock-oidc.js';
+import { setOidcProvider, MockOidcProvider } from '@repo/auth';
 import { processOutboxBatch } from '@repo/domain';
 
 describe('Part 4 API Integration: Notifications, PIN Lifecycle, and Ops Hardening', () => {

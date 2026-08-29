@@ -5,6 +5,7 @@
  * zero-drift assertions, and automated discrepancy flagging.
  */
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { prisma, withTx } from '@repo/database';
 import type { ReconciliationRunType, ReconciliationRunStatus } from '@repo/database';
 
@@ -155,7 +156,7 @@ export async function runReconciliation(
             ledgerAccountId: exc.ledgerAccountId,
             expectedValue: exc.expectedValue,
             actualValue: exc.actualValue,
-            details: exc.details,
+            details: exc.details as Prisma.InputJsonValue,
             status: 'OPEN',
           })),
         });

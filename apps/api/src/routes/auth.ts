@@ -272,3 +272,82 @@ authRouter.post('/logout', async (req: Request, res: Response, next: NextFunctio
     next(err);
   }
 });
+
+/**
+ * POST /api/v1/auth/dev-login
+ *
+ * Development and local demo helper that resolves or creates the real user identity
+ * and establishes valid application/onboarding sessions in the PostgreSQL database.
+ */
+authRouter.post('/dev-login', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (ENV.IS_PRODUCTION) {
+      throw Errors.forbidden('Dev login is only available in development mode.');
+    }
+
+    const { email, name, avatarUrl } = req.body as {
+      email?: string;
+      name?: string;
+      avatarUrl?: string;
+    };
+
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
+      throw Errors.badRequest('A valid email address is required.');
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const displayName = name?.trim() || normalizedEmail.split('@')[0];
+    const sub = `google_dev_${Buffer.from(normalizedEmail).toString('hex').slice(0, 24)}`;
+
+    const { user, isNewUser } = await resolveOrCreateGoogleIdentity({
+      sub,
+      email: normalizedEmail,
+      email_verified: true,
+      name: displayName || 'User',
+      picture: avatarUrl || undefined,
+      iss: 'https://accounts.google.com',
+      aud: ENV.GOOGLE.CLIENT_ID || 'mock-google-client-id',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      iat: Math.floor(Date.now() / 1000),
+    });
+
+    const sessionType = user.status === 'ACTIVE' ? 'APPLICATION' : 'ONBOARDING';
+
+    const sessionResult = await createSession({
+      userId: user.id,
+      pinVersion: user.pinVersion,
+      sessionType,
+      deviceName: req.headers['user-agent'],
+      ipHash: req.ip,
+    });
+
+    const accessTokenMaxAge = (ENV.AUTH_SECRETS.ACCESS_TOKEN_TTL_SECONDS ?? 900) * 1000;
+    const refreshTokenMaxAge = (ENV.AUTH_SECRETS.REFRESH_TOKEN_TTL_SECONDS ?? 2_592_000) * 1000;
+
+    res.cookie('accessToken', sessionResult.accessToken, cookieOptions(accessTokenMaxAge));
+    res.cookie('refreshToken', sessionResult.rawRefreshToken, cookieOptions(refreshTokenMaxAge));
+
+    const targetPath = user.status === 'PENDING_PIN' ? '/onboarding/pin' : '/dashboard';
+
+    res.json({
+      data: {
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          avatarUrl: user.avatarUrl,
+          status: user.status,
+          pinConfigured: user.status === 'ACTIVE',
+          createdAt: user.createdAt.toISOString(),
+        },
+        isNewUser,
+        sessionType,
+        accessToken: sessionResult.accessToken,
+        redirectTo: targetPath,
+      },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});

@@ -15,17 +15,20 @@ describe('Notification Domain Service (Part 4)', () => {
   beforeAll(async () => {
     const user = await prisma.user.create({
       data: {
+        name: 'Notif Test User',
         email: `notif_test_${Date.now()}@example.com`,
         normalizedEmail: `notif_test_${Date.now()}@example.com`,
-        status: 'ACTIVE',
+        status: 'PENDING_PIN',
       },
     });
     testUserId = user.id;
   });
 
   afterAll(async () => {
-    await prisma.notification.deleteMany({ where: { userId: testUserId } });
-    await prisma.user.delete({ where: { id: testUserId } });
+    if (testUserId) {
+      await prisma.notification.deleteMany({ where: { userId: testUserId } });
+      await prisma.user.delete({ where: { id: testUserId } });
+    }
   });
 
   it('1. should idempotently create notifications without duplicating unread rows', async () => {

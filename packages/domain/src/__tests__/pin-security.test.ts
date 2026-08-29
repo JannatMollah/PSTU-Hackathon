@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { prisma } from '@repo/database';
 import { hashPin, verifyPin } from '@repo/auth';
 import { ENV } from '@repo/config';
@@ -18,10 +19,13 @@ describe('PIN Security Domain Services (Part 4)', () => {
     const pinHash = await hashPin(initialPin, pepper);
     const user = await prisma.user.create({
       data: {
+        name: 'PIN Sec User',
         email: `pin_sec_${Date.now()}@example.com`,
         normalizedEmail: `pin_sec_${Date.now()}@example.com`,
         status: 'ACTIVE',
         pinHash,
+        pinAlgorithm: 'argon2id',
+        pinSetAt: new Date(),
         pinVersion: 1,
       },
     });
@@ -32,9 +36,9 @@ describe('PIN Security Domain Services (Part 4)', () => {
       data: {
         userId: testUserId,
         sessionType: 'APPLICATION',
-        tokenFamily: 'fam_1',
-        generation: 1,
+        tokenFamilyId: randomUUID(),
         pinVersion: 1,
+        tokenHash: `hash_1_${Date.now()}`,
         expiresAt: new Date(Date.now() + 3600_000),
       },
     });
@@ -44,9 +48,9 @@ describe('PIN Security Domain Services (Part 4)', () => {
       data: {
         userId: testUserId,
         sessionType: 'APPLICATION',
-        tokenFamily: 'fam_2',
-        generation: 1,
+        tokenFamilyId: randomUUID(),
         pinVersion: 1,
+        tokenHash: `hash_2_${Date.now()}`,
         expiresAt: new Date(Date.now() + 3600_000),
       },
     });
@@ -54,11 +58,10 @@ describe('PIN Security Domain Services (Part 4)', () => {
   });
 
   afterAll(async () => {
-    await prisma.auditLog.deleteMany({ where: { actorUserId: testUserId } });
-    await prisma.outboxEvent.deleteMany({ where: { aggregateId: testUserId } });
-    await prisma.authFlowContext.deleteMany({ where: { userId: testUserId } });
+    // Clean up test sessions, reset tokens, and outbox
+    await prisma.pinResetToken.deleteMany({ where: { userId: testUserId } });
     await prisma.authSession.deleteMany({ where: { userId: testUserId } });
-    await prisma.user.delete({ where: { id: testUserId } });
+    await prisma.outboxEvent.deleteMany({ where: { aggregateId: testUserId } });
   });
 
   it('1. changePin should reject incorrect current PIN with 422 INVALID_PIN', async () => {

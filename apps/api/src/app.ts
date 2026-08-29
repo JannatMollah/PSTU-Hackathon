@@ -69,6 +69,8 @@ export function createApp(): express.Express {
   });
 
   app.use(APP_CONFIG.API_PREFIX, apiRouter);
+  // Also mount under /api so callbacks matching GOOGLE_REDIRECT_URI (http://localhost:4000/api/auth/google/callback) resolve
+  app.use('/api', apiRouter);
 
   // ─── Error Handling ────────────────────────────────────
   app.use(notFoundHandler);
