@@ -5,7 +5,7 @@
 // cannot model - partial indexes, GIN / text_pattern_ops indexes, DEFERRABLE
 // constraints, constraint triggers, append-only triggers, functions and seed
 // data - are preserved in the hand-written baseline migration:
-//   prisma/migrations/20260829060100_init/migration.sql
+//   prisma/migrations/20260829060800_init/migration.sql
 
 generator client {
   provider = "prisma-client-js"

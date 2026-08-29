@@ -27,6 +27,21 @@ export const config = [
     },
   },
   {
+    // `_`-prefixed names are the repo convention for intentionally-unused
+    // parameters (e.g. the 4-arg Express error-middleware signature requires a
+    // trailing `_next` param, and middleware guards accept `_req`/`_res`).
+    rules: {
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          caughtErrorsIgnorePattern: "^_",
+        },
+      ],
+    },
+  },
+  {
     ignores: ["dist/**"],
   },
 ];

@@ -2,10 +2,12 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import { APP_CONFIG } from '@repo/config';
+import cookieParser from 'cookie-parser';
+import { APP_CONFIG, ENV } from '@repo/config';
 import { apiRouter } from './routes/index.js';
-import { errorHandler } from './middleware/error-handler.js';
-import { notFoundHandler } from './middleware/error-handler.js';
+import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { requestIdMiddleware } from './middleware/request-id.js';
+import { metricsMiddleware } from './metrics.js';
 
 /**
  * Create and configure the Express application.
@@ -13,8 +15,25 @@ import { notFoundHandler } from './middleware/error-handler.js';
 export function createApp(): express.Express {
   const app = express();
 
+  // ─── Metrics Middleware ─────────────────────────────────
+  app.use(metricsMiddleware);
+
   // ─── Security ──────────────────────────────────────────
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          connectSrc: ["'self'", ...APP_CONFIG.CORS_ORIGINS],
+          imgSrc: ["'self'", 'data:', 'https:'],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+    }),
+  );
   app.use(
     cors({
       origin: [...APP_CONFIG.CORS_ORIGINS],
@@ -22,22 +41,30 @@ export function createApp(): express.Express {
     }),
   );
 
-  // ─── Body Parsing ──────────────────────────────────────
+  // ─── Cookie & Body Parsing ─────────────────────────────
+  app.use(cookieParser(ENV.AUTH_SECRETS.SESSION_COOKIE_SECRET));
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  // ─── Request correlation ───────────────────────────────
+  // Must run before routes and the error handler so every response carries
+  // `meta.requestId` (PRD §14.1) and logs are correlatable.
+  app.use(requestIdMiddleware);
 
   // ─── Logging ───────────────────────────────────────────
   app.use(morgan(process.env['NODE_ENV'] === 'production' ? 'combined' : 'dev'));
 
   // ─── Routes ────────────────────────────────────────────
-  app.get('/', (_req, res) => {
+  app.get('/', (req, res) => {
     res.json({
-      success: true,
-      message: `${APP_CONFIG.NAME} API Server is running`,
-      endpoints: {
-        health: `${APP_CONFIG.API_PREFIX}/health`,
+      data: {
+        name: APP_CONFIG.NAME,
+        message: 'API Server is running',
+        endpoints: {
+          health: `${APP_CONFIG.API_PREFIX}/health`,
+        },
       },
-      timestamp: new Date().toISOString(),
+      meta: { requestId: req.requestId },
     });
   });
 

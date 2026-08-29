@@ -1,7 +1,11 @@
 /**
  * Application-wide configuration constants.
  * Values that don't change between environments belong here.
+ * Environment-specific values (ports, URLs, secrets, CORS origins) live in
+ * `ENV` (see `env.ts`).
  */
+import { ENV } from './env.js';
+
 export const APP_CONFIG = {
   /** Application name */
   NAME: 'PSTU Hackathon',
@@ -16,8 +20,8 @@ export const APP_CONFIG = {
     MAX_LIMIT: 100,
   },
 
-  /** CORS allowed origins for development */
-  CORS_ORIGINS: ['http://localhost:3000', 'http://localhost:3001'],
+  /** CORS allowed origins (from environment) */
+  CORS_ORIGINS: ENV.CORS_ORIGINS,
 
   /** Token expiry durations */
   AUTH: {

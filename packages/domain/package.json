@@ -1,0 +1,30 @@
+{
+    "name": "@repo/domain",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts",
+        "./*": "./src/*.ts"
+    },
+    "scripts": {
+        "check-types": "tsc --noEmit",
+        "test": "vitest run",
+        "clean": "rimraf dist"
+    },
+    "dependencies": {
+        "@prisma/client": "^6.9.0",
+        "@repo/auth": "workspace:*",
+        "@repo/config": "workspace:*",
+        "@repo/database": "workspace:*",
+        "@repo/types": "workspace:*",
+        "@repo/utils": "workspace:*",
+        "@repo/validation": "workspace:*"
+    },
+    "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/node": "26.3.0",
+        "typescript": "7.0.2",
+        "vitest": "^3.2.0"
+    }
+}

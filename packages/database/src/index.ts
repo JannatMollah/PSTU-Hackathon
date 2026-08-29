@@ -1,3 +1,15 @@
+try {
+  if (typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile();
+  }
+} catch {
+  // Ignore if .env not found
+}
+
+if (!process.env['DATABASE_URL']) {
+  process.env['DATABASE_URL'] = 'postgresql://postgres:jmjm@localhost:5432/pstu_hackathon';
+}
+
 import { PrismaClient } from '@prisma/client';
 
 /**
@@ -26,3 +38,7 @@ if (process.env['NODE_ENV'] !== 'production') {
 // Re-export Prisma types for convenience
 export { PrismaClient } from '@prisma/client';
 export type * from '@prisma/client';
+
+// Transaction helper (withTx) with bounded P2034 retry
+export { withTx } from './transaction.js';
+export type { WithTxOptions } from './transaction.js';

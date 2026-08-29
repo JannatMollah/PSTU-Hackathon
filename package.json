@@ -9,6 +9,7 @@
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "check-types": "turbo run check-types",
+    "test": "turbo run test",
     "db:generate": "turbo run db:generate --filter=@repo/database",
     "db:push": "turbo run db:push --filter=@repo/database",
     "db:studio": "turbo run db:studio --filter=@repo/database",

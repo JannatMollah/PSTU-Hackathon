@@ -1,43 +1,57 @@
-import type { Request, Response, NextFunction } from 'express';
-import { AppError } from '@repo/utils';
+import type { NextFunction, Request, Response } from 'express';
+import { Errors, toApiErrorBody, httpStatusForError, isAppError } from '@repo/utils';
 
 /**
  * Handle 404 - Route not found.
+ *
+ * Responds with the PRD §14.1 error envelope (`NOT_FOUND`).
  */
 export function notFoundHandler(req: Request, _res: Response, next: NextFunction): void {
-  next(new AppError(`Route not found: ${req.method} ${req.originalUrl}`, 404));
+  next(Errors.notFound(`Route not found: ${req.method} ${req.originalUrl}`));
 }
 
 /**
- * Global error handler.
- * Converts errors into a standardized API error response.
+ * Global error handler (PRD §14.1 + Part 1 §1.6.5).
  *
- * NOTE: The PRD §14.1 envelope ({ error: { code, message, fieldErrors }, meta: { requestId } })
- * replaces this response shape in PART 1. This is the temporary scaffold-compatible version.
+ * - Attaches `requestId` from the request-ID middleware to the error body.
+ * - Maps `AppError` / Zod errors to PRD codes with `fieldErrors` via
+ *   `toApiErrorBody` (never leaks stack traces or DB details).
+ * - Writes a structured log line with `requestId`, actor (if any), operation,
+ *   outcome and latency.
  */
 export function errorHandler(
   err: Error,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
-  const statusCode = err instanceof AppError ? err.statusCode : 500;
-  const isOperational = err instanceof AppError ? err.isOperational : false;
+  const requestId = req.requestId ?? 'req_unknown';
+  const statusCode = httpStatusForError(err);
+  const body = toApiErrorBody(err, requestId);
 
-  // Log unexpected errors
-  if (!isOperational) {
-    console.error('💥 Unexpected error:', err);
-  }
+  const startedAt = res.locals['requestStartedAt'] as bigint | undefined;
+  const latencyMs =
+    startedAt === undefined
+      ? undefined
+      : Number((process.hrtime.bigint() - startedAt) / 1_000_000n);
 
-  const response: Record<string, unknown> = {
-    success: false,
-    error: {
-      message: isOperational ? err.message : 'Internal Server Error',
+  // Log every request failure. The stack is recorded only for programming
+  // errors (non-operational) — operational failures are expected and their
+  // message/code is enough. Stack traces are never sent to the client.
+  const isOperational = !isAppError(err) || err.isOperational;
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      msg: 'request_failed',
+      requestId,
+      actor: null,
+      operation: `${req.method} ${req.originalUrl}`,
+      outcome: body.error.code,
       statusCode,
-      code: err instanceof AppError ? err.code : undefined,
-    },
-    timestamp: new Date().toISOString(),
-  };
+      latencyMs,
+      ...(isOperational ? {} : { stack: err.stack }),
+    }),
+  );
 
-  res.status(statusCode).json(response);
+  res.status(statusCode).json(body);
 }
