@@ -1,0 +1,589 @@
+// Demo Digital Wallet - Prisma schema
+//
+// This schema is the typed client mirror of the canonical PostgreSQL schema in
+// `database_schema.sql` (which is authoritative). PostgreSQL features that Prisma
+// cannot model - partial indexes, GIN / text_pattern_ops indexes, DEFERRABLE
+// constraints, constraint triggers, append-only triggers, functions and seed
+// data - are preserved in the hand-written baseline migration:
+//   prisma/migrations/20260829060100_init/migration.sql
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+// Each enum is mapped to the lowercase PostgreSQL enum type created in the
+// baseline migration via @@map.
+
+enum UserStatus {
+  PENDING_PIN
+  ACTIVE
+  SUSPENDED
+  CLOSED
+
+  @@map("user_status")
+}
+
+enum AuthProvider {
+  GOOGLE
+
+  @@map("auth_provider")
+}
+
+enum AuthFlowPurpose {
+  LOGIN
+  PIN_RESET
+
+  @@map("auth_flow_purpose")
+}
+
+enum AuthSessionType {
+  ONBOARDING
+  APPLICATION
+
+  @@map("auth_session_type")
+}
+
+enum WalletStatus {
+  ACTIVE
+  FROZEN
+  CLOSED
+
+  @@map("wallet_status")
+}
+
+enum LedgerAccountType {
+  WALLET_LIABILITY
+  DEMO_FUNDING_EQUITY
+
+  @@map("ledger_account_type")
+}
+
+enum LedgerAccountStatus {
+  ACTIVE
+  FROZEN
+  CLOSED
+
+  @@map("ledger_account_status")
+}
+
+enum FinancialTransactionType {
+  INITIAL_FUNDING
+  P2P_TRANSFER
+  REQUEST_PAYMENT
+  REVERSAL
+
+  @@map("financial_transaction_type")
+}
+
+enum FinancialTransactionStatus {
+  POSTED
+
+  @@map("financial_transaction_status")
+}
+
+enum LedgerSide {
+  DEBIT
+  CREDIT
+
+  @@map("ledger_side")
+}
+
+enum NotificationType {
+  MONEY_SENT
+  MONEY_RECEIVED
+  MONEY_REQUESTED
+  REQUEST_ACCEPTED
+  REQUEST_DECLINED
+  REQUEST_CANCELLED
+  REQUEST_EXPIRED
+  TRANSFER_FAILED
+  SECURITY_PIN_CHANGED
+  SECURITY_PIN_RESET
+
+  @@map("notification_type")
+}
+
+enum MoneyRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+  EXPIRED
+
+  @@map("money_request_status")
+}
+
+enum IdempotencyStatus {
+  PROCESSING
+  COMPLETED
+  FAILED_RETRYABLE
+  FAILED_FINAL
+
+  @@map("idempotency_status")
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+
+  @@map("outbox_status")
+}
+
+enum ReconciliationRunType {
+  FULL
+  BALANCE_PROJECTION
+  LEDGER_BALANCE
+  REFERENTIAL_INTEGRITY
+
+  @@map("reconciliation_run_type")
+}
+
+enum ReconciliationRunStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+
+  @@map("reconciliation_run_status")
+}
+
+enum ReconciliationExceptionStatus {
+  OPEN
+  RESOLVED
+  IGNORED
+
+  @@map("reconciliation_exception_status")
+}
+
+// ─── Identity and access ──────────────────────────────────────────────────────
+
+model User {
+  id              String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email           String
+  normalizedEmail String     @unique @map("normalized_email")
+  name            String
+  avatarUrl       String?    @map("avatar_url")
+  status          UserStatus @default(PENDING_PIN)
+  pinHash         String?    @map("pin_hash")
+  pinAlgorithm    String?    @map("pin_algorithm")
+  pinVersion      Int        @default(0) @map("pin_version")
+  pinSetAt        DateTime?  @map("pin_set_at")
+  pinLockedUntil  DateTime?  @map("pin_locked_until")
+  lastLoginAt     DateTime?  @map("last_login_at")
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  authIdentities          AuthIdentity[]
+  authFlowContexts        AuthFlowContext[]      @relation("AuthFlowRequestedBy")
+  authSessions            AuthSession[]
+  pinResetTokens          PinResetToken[]        @relation("PinResetTokens")
+  wallets                 Wallet[]
+  ledgerAccounts          LedgerAccount[]        @relation("LedgerAccountOwner")
+  requestedMoneyRequests  MoneyRequest[]         @relation("RequestRequester")
+  payableMoneyRequests    MoneyRequest[]         @relation("RequestPayer")
+  initiatedTransactions   FinancialTransaction[] @relation("TransactionInitiator")
+  beneficiaryTransactions FinancialTransaction[] @relation("TransactionBeneficiary")
+  idempotencyKeys         IdempotencyKey[]
+  auditLogs               AuditLog[]
+  notifications           Notification[]
+
+  @@index([status, createdAt], map: "users_status_created_at_idx")
+  // Custom SQL indexes (GIN / text_pattern_ops) not modeled by Prisma:
+  //   users_name_search_idx             ON users USING GIN (lower(name) gin_trgm_ops)
+  //   users_normalized_email_prefix_idx ON users (normalized_email text_pattern_ops)
+  @@map("users")
+}
+
+model AuthIdentity {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String       @map("user_id") @db.Uuid
+  provider        AuthProvider
+  providerSubject String       @map("provider_subject")
+  providerEmail   String       @map("provider_email")
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastUsedAt      DateTime?    @map("last_used_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerSubject], map: "auth_identities_provider_subject_key")
+  @@unique([userId, provider], map: "auth_identities_user_provider_key")
+  @@index([userId], map: "auth_identities_user_id_idx")
+  @@map("auth_identities")
+}
+
+// OIDC state, nonce, and PKCE context. PKCE material is encrypted by the
+// application before persistence; Google access/refresh tokens are never stored.
+model AuthFlowContext {
+  id                      String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  purpose                 AuthFlowPurpose
+  requestedByUserId       String?         @map("requested_by_user_id") @db.Uuid
+  stateHash               String          @map("state_hash") @db.Char(64)
+  nonceHash               String          @map("nonce_hash") @db.Char(64)
+  pkceVerifierCiphertext  Bytes           @map("pkce_verifier_ciphertext") @db.ByteA
+  returnPath              String?         @map("return_path")
+  expiresAt               DateTime        @map("expires_at") @db.Timestamptz(6)
+  consumedAt              DateTime?       @map("consumed_at") @db.Timestamptz(6)
+  createdAt               DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  requestedBy User? @relation("AuthFlowRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Cascade)
+
+  @@unique([stateHash], map: "auth_flow_contexts_state_hash_key")
+  @@index([expiresAt], map: "auth_flow_contexts_expires_at_idx")
+  @@index([requestedByUserId, purpose, createdAt(sort: Desc)], map: "auth_flow_contexts_user_purpose_idx")
+  @@map("auth_flow_contexts")
+}
+
+model AuthSession {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String          @map("user_id") @db.Uuid
+  tokenHash     String          @unique @map("token_hash")
+  tokenFamilyId String          @default(dbgenerated("gen_random_uuid()")) @map("token_family_id") @db.Uuid
+  sessionType   AuthSessionType @map("session_type")
+  pinVersion    Int             @map("pin_version")
+  deviceName    String?         @map("device_name")
+  userAgentHash String?         @map("user_agent_hash")
+  ipHash        String?         @map("ip_hash")
+  expiresAt     DateTime        @map("expires_at") @db.Timestamptz(6)
+  revokedAt     DateTime?       @map("revoked_at") @db.Timestamptz(6)
+  lastUsedAt    DateTime?       @map("last_used_at") @db.Timestamptz(6)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt], map: "auth_sessions_user_revoked_idx")
+  @@index([tokenFamilyId], map: "auth_sessions_family_idx")
+  @@index([expiresAt], map: "auth_sessions_expires_at_idx")
+  @@map("auth_sessions")
+}
+
+// Created only after a fresh Google re-authentication. The random reset token is
+// returned once; only its SHA-256 hash is persisted and used_at enforces single use.
+model PinResetToken {
+  id                       String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                   String   @map("user_id") @db.Uuid
+  tokenHash                String   @map("token_hash") @db.Char(64)
+  googleReauthenticatedAt  DateTime @map("google_reauthenticated_at") @db.Timestamptz(6)
+  expiresAt                DateTime @map("expires_at") @db.Timestamptz(6)
+  usedAt                   DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt                DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation("PinResetTokens", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tokenHash], map: "pin_reset_tokens_token_hash_key")
+  @@index([userId, createdAt(sort: Desc)], map: "pin_reset_tokens_user_created_idx")
+  @@index([expiresAt], map: "pin_reset_tokens_expires_at_idx")
+  @@map("pin_reset_tokens")
+}
+
+// ─── Ledger and wallet ────────────────────────────────────────────────────────
+
+model LedgerAccount {
+  id          String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerUserId String?           @map("owner_user_id") @db.Uuid
+  code        String            @unique
+  type        LedgerAccountType
+  currency    String            @default("BDT") @db.Char(3)
+  status      LedgerAccountStatus @default(ACTIVE)
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  owner                User?                 @relation("LedgerAccountOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  wallet               Wallet?
+  systemAccount        SystemAccount?
+  ledgerEntries        LedgerEntry[]
+  reconciliationExceptions ReconciliationException[]
+
+  @@unique([id, currency], map: "ledger_accounts_id_currency_key")
+  @@index([ownerUserId, currency], map: "ledger_accounts_owner_currency_idx")
+  @@index([type, currency], map: "ledger_accounts_type_currency_idx")
+  // Partial unique index (one liability account per user/currency) is custom SQL:
+  //   ledger_accounts_wallet_owner_currency_key
+  //     ON ledger_accounts (owner_user_id, currency) WHERE type = 'WALLET_LIABILITY'
+  @@map("ledger_accounts")
+}
+
+model Wallet {
+  id                    String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                String       @map("user_id") @db.Uuid
+  currency              String       @default("BDT") @db.Char(3)
+  availableBalancePoisha BigInt      @default(0) @map("available_balance_poisha")
+  status                WalletStatus @default(ACTIVE)
+  ledgerAccountId       String       @map("ledger_account_id") @db.Uuid
+  version               BigInt       @default(0)
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user            User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  // Composite FK (ledger_account_id, currency) -> ledger_accounts(id, currency) exists in
+  // the baseline SQL; Prisma models the 1:1 via the already-unique ledger_account_id.
+  ledgerAccount   LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+  payerTransactions  FinancialTransaction[] @relation("PayerWallet")
+  payeeTransactions FinancialTransaction[] @relation("PayeeWallet")
+
+  @@unique([userId, currency], map: "wallets_user_currency_key")
+  @@unique([ledgerAccountId], map: "wallets_ledger_account_key")
+  @@unique([id, currency], map: "wallets_id_currency_key")
+  @@index([userId], map: "wallets_user_id_idx")
+  @@index([status, currency], map: "wallets_status_currency_idx")
+  @@map("wallets")
+}
+
+model SystemAccount {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name            String
+  purpose         String
+  currency        String   @default("BDT") @db.Char(3)
+  ledgerAccountId String   @map("ledger_account_id") @db.Uuid
+  status          LedgerAccountStatus @default(ACTIVE)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  // Composite FK (ledger_account_id, currency) -> ledger_accounts(id, currency) exists in
+  // the baseline SQL; Prisma models the 1:1 via the already-unique ledger_account_id.
+  ledgerAccount LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([purpose, currency], map: "system_accounts_purpose_currency_key")
+  @@unique([ledgerAccountId], map: "system_accounts_ledger_account_key")
+  @@map("system_accounts")
+}
+
+// ─── Financial transactions and entries ───────────────────────────────────────
+
+model MoneyRequest {
+  id                    String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference             String            @unique
+  requesterUserId       String            @map("requester_user_id") @db.Uuid
+  payerUserId           String            @map("payer_user_id") @db.Uuid
+  amountPoisha          BigInt            @map("amount_poisha")
+  currency              String            @default("BDT") @db.Char(3)
+  note                  String?
+  status                MoneyRequestStatus @default(PENDING)
+  expiresAt             DateTime          @map("expires_at") @db.Timestamptz(6)
+  resolvedAt            DateTime?         @map("resolved_at") @db.Timestamptz(6)
+  acceptedTransactionId String?           @unique @map("accepted_transaction_id") @db.Uuid
+  createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  requester          User                 @relation("RequestRequester", fields: [requesterUserId], references: [id], onDelete: Restrict)
+  payer              User                 @relation("RequestPayer", fields: [payerUserId], references: [id], onDelete: Restrict)
+  acceptedTransaction FinancialTransaction? @relation("RequestAccepted", fields: [acceptedTransactionId], references: [id], onDelete: Restrict)
+  paymentTransaction FinancialTransaction? @relation("RequestPayment")
+  reconciliationExceptions ReconciliationException[]
+
+  @@index([payerUserId, status, createdAt(sort: Desc), id(sort: Desc)], map: "money_requests_payer_status_created_idx")
+  @@index([requesterUserId, status, createdAt(sort: Desc), id(sort: Desc)], map: "money_requests_requester_status_created_idx")
+  @@index([status, expiresAt], map: "money_requests_status_expires_idx")
+  // Custom SQL indexes not modeled by Prisma:
+  //   money_requests_pending_expiry_idx   ON (expires_at, id) WHERE status = 'PENDING'
+  //   money_requests_reference_prefix_idx ON (reference text_pattern_ops)
+  @@map("money_requests")
+}
+
+model FinancialTransaction {
+  id                     String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference              String                    @unique
+  type                   FinancialTransactionType
+  status                 FinancialTransactionStatus @default(POSTED)
+  amountPoisha           BigInt                    @map("amount_poisha")
+  currency               String                    @default("BDT") @db.Char(3)
+  payerWalletId          String?                   @map("payer_wallet_id") @db.Uuid
+  payeeWalletId          String?                   @map("payee_wallet_id") @db.Uuid
+  initiatedByUserId      String?                   @map("initiated_by_user_id") @db.Uuid
+  beneficiaryUserId      String?                   @map("beneficiary_user_id") @db.Uuid
+  moneyRequestId         String?                   @unique @map("money_request_id") @db.Uuid
+  reversesTransactionId  String?                   @unique @map("reverses_transaction_id") @db.Uuid
+  note                   String?
+  postedAt               DateTime                  @default(now()) @map("posted_at") @db.Timestamptz(6)
+  createdAt              DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  payerWallet        Wallet?           @relation("PayerWallet", fields: [payerWalletId, currency], references: [id, currency], onDelete: Restrict)
+  payeeWallet        Wallet?           @relation("PayeeWallet", fields: [payeeWalletId, currency], references: [id, currency], onDelete: Restrict)
+  initiatedBy        User?             @relation("TransactionInitiator", fields: [initiatedByUserId], references: [id], onDelete: Restrict)
+  beneficiary        User?             @relation("TransactionBeneficiary", fields: [beneficiaryUserId], references: [id], onDelete: Restrict)
+  moneyRequest       MoneyRequest?     @relation("RequestPayment", fields: [moneyRequestId], references: [id], onDelete: Restrict)
+  acceptedRequest    MoneyRequest?     @relation("RequestAccepted")
+  reversesTransaction FinancialTransaction? @relation("Reversal", fields: [reversesTransactionId], references: [id], onDelete: Restrict)
+  reversingTransactions FinancialTransaction[] @relation("Reversal")
+  ledgerEntries      LedgerEntry[]
+  idempotencyKey     IdempotencyKey?
+  reconciliationExceptions ReconciliationException[]
+
+  @@unique([id, currency], map: "financial_transactions_id_currency_key")
+  @@index([payerWalletId, createdAt(sort: Desc), id(sort: Desc)], map: "financial_transactions_payer_history_idx")
+  @@index([payeeWalletId, createdAt(sort: Desc), id(sort: Desc)], map: "financial_transactions_payee_history_idx")
+  @@index([type, createdAt(sort: Desc), id(sort: Desc)], map: "financial_transactions_type_posted_idx")
+  // Custom SQL not modeled by Prisma:
+  //   financial_transactions_initial_funding_beneficiary_key (partial unique)
+  //   financial_transactions_reference_prefix_idx            (text_pattern_ops)
+  @@map("financial_transactions")
+}
+
+model LedgerEntry {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  financialTransactionId String   @map("financial_transaction_id") @db.Uuid
+  ledgerAccountId        String   @map("ledger_account_id") @db.Uuid
+  side                   LedgerSide
+  amountPoisha           BigInt   @map("amount_poisha")
+  currency               String   @default("BDT") @db.Char(3)
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  financialTransaction FinancialTransaction @relation(fields: [financialTransactionId, currency], references: [id, currency], onDelete: Restrict)
+  ledgerAccount        LedgerAccount        @relation(fields: [ledgerAccountId, currency], references: [id, currency], onDelete: Restrict)
+
+  @@unique([financialTransactionId, ledgerAccountId, side], map: "ledger_entries_transaction_account_side_key")
+  @@index([financialTransactionId], map: "ledger_entries_transaction_idx")
+  @@index([ledgerAccountId, createdAt, id], map: "ledger_entries_account_history_idx")
+  @@index([ledgerAccountId, side], map: "ledger_entries_account_side_idx")
+  @@map("ledger_entries")
+}
+
+// ─── Notifications ────────────────────────────────────────────────────────────
+
+model Notification {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId           String           @map("user_id") @db.Uuid
+  type             NotificationType
+  title            String
+  body             String
+  entityType       String?          @map("entity_type")
+  entityId         String?          @map("entity_id") @db.Uuid
+  deduplicationKey String           @map("deduplication_key")
+  readAt           DateTime?        @map("read_at") @db.Timestamptz(6)
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deduplicationKey], map: "notifications_user_deduplication_key")
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)], map: "notifications_user_created_idx")
+  // Partial index (unread notifications) is custom SQL:
+  //   notifications_user_unread_idx ON (user_id, created_at DESC, id DESC) WHERE read_at IS NULL
+  @@map("notifications")
+}
+
+// ─── Idempotency, audit, outbox ───────────────────────────────────────────────
+
+model IdempotencyKey {
+  id                     String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                 String           @map("user_id") @db.Uuid
+  operation              String
+  key                    String
+  requestHash            String           @map("request_hash") @db.Char(64)
+  status                 IdempotencyStatus @default(PROCESSING)
+  responseStatus         Int?             @map("response_status")
+  responseBody           Json?            @map("response_body") @db.JsonB
+  financialTransactionId String?          @unique @map("financial_transaction_id") @db.Uuid
+  lockOwner              String?          @map("lock_owner")
+  lockedAt               DateTime?        @map("locked_at") @db.Timestamptz(6)
+  createdAt              DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt              DateTime         @map("expires_at") @db.Timestamptz(6)
+
+  user               User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  financialTransaction FinancialTransaction? @relation(fields: [financialTransactionId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, operation, key], map: "idempotency_keys_scope_key")
+  @@index([expiresAt], map: "idempotency_keys_expires_at_idx")
+  @@index([status, updatedAt], map: "idempotency_keys_status_updated_idx")
+  @@map("idempotency_keys")
+}
+
+model AuditLog {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  action        String
+  targetType    String?  @map("target_type")
+  targetId      String?  @map("target_id") @db.Uuid
+  result        String
+  requestId     String?  @map("request_id")
+  correlationId String?  @map("correlation_id")
+  ipHash        String?  @map("ip_hash")
+  userAgentHash String?  @map("user_agent_hash")
+  metadata      Json     @default("{}") @db.JsonB
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([actorUserId, createdAt(sort: Desc)], map: "audit_logs_actor_created_idx")
+  @@index([targetType, targetId, createdAt(sort: Desc)], map: "audit_logs_target_created_idx")
+  @@index([action, createdAt(sort: Desc)], map: "audit_logs_action_created_idx")
+  @@map("audit_logs")
+}
+
+model OutboxEvent {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  aggregateType String      @map("aggregate_type")
+  aggregateId   String      @map("aggregate_id") @db.Uuid
+  eventType     String      @map("event_type")
+  schemaVersion Int         @default(1) @map("schema_version")
+  payload       Json        @db.JsonB
+  status        OutboxStatus @default(PENDING)
+  attempts      Int         @default(0)
+  availableAt   DateTime    @default(now()) @map("available_at") @db.Timestamptz(6)
+  publishedAt   DateTime?   @map("published_at") @db.Timestamptz(6)
+  lastError     String?     @map("last_error")
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, availableAt, createdAt], map: "outbox_events_dispatch_idx")
+  @@index([aggregateType, aggregateId], map: "outbox_events_aggregate_idx")
+  @@map("outbox_events")
+}
+
+// ─── Reconciliation ───────────────────────────────────────────────────────────
+
+model ReconciliationRun {
+  id             String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  executionKey   String                @unique @map("execution_key") @db.Uuid
+  type           ReconciliationRunType
+  status         ReconciliationRunStatus @default(RUNNING)
+  scope          Json                  @default("{}") @db.JsonB
+  startedAt      DateTime              @default(now()) @map("started_at") @db.Timestamptz(6)
+  completedAt    DateTime?             @map("completed_at") @db.Timestamptz(6)
+  checkedCount   BigInt                @default(0) @map("checked_count")
+  exceptionCount BigInt                @default(0) @map("exception_count")
+  checksum       String?               @map("checksum")
+  summary        Json                  @default("{}") @db.JsonB
+  errorMessage   String?               @map("error_message")
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  exceptions ReconciliationException[]
+
+  @@index([startedAt(sort: Desc)], map: "reconciliation_runs_started_idx")
+  @@index([status, startedAt(sort: Desc)], map: "reconciliation_runs_status_started_idx")
+  @@map("reconciliation_runs")
+}
+
+model ReconciliationException {
+  id                     String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  runId                  String                        @map("run_id") @db.Uuid
+  category               String
+  ledgerAccountId        String?                       @map("ledger_account_id") @db.Uuid
+  financialTransactionId String?                       @map("financial_transaction_id") @db.Uuid
+  moneyRequestId         String?                       @map("money_request_id") @db.Uuid
+  expectedValue          String?                       @map("expected_value")
+  actualValue            String?                       @map("actual_value")
+  details                Json                          @default("{}") @db.JsonB
+  status                 ReconciliationExceptionStatus @default(OPEN)
+  resolutionNote         String?                       @map("resolution_note")
+  resolvedAt             DateTime?                     @map("resolved_at") @db.Timestamptz(6)
+  createdAt              DateTime                      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  run                 ReconciliationRun     @relation(fields: [runId], references: [id], onDelete: Restrict)
+  ledgerAccount       LedgerAccount?        @relation(fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+  financialTransaction FinancialTransaction? @relation(fields: [financialTransactionId], references: [id], onDelete: Restrict)
+  moneyRequest        MoneyRequest?         @relation(fields: [moneyRequestId], references: [id], onDelete: Restrict)
+
+  @@index([runId], map: "reconciliation_exceptions_run_idx")
+  @@index([ledgerAccountId, createdAt(sort: Desc)], map: "reconciliation_exceptions_account_idx")
+  @@index([financialTransactionId, createdAt(sort: Desc)], map: "reconciliation_exceptions_transaction_idx")
+  // Partial index (open exceptions) is custom SQL:
+  //   reconciliation_exceptions_open_idx ON (created_at DESC) WHERE status = 'OPEN'
+  @@map("reconciliation_exceptions")
+}
